@@ -1,0 +1,2 @@
+1在sac/policy/SAC_policy的init下根据state_selection_pattern初始化状态选择模块
+2在sac的train函数当中根据状态选择模式来进行计算
