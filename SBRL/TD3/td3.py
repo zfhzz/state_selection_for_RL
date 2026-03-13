@@ -12,7 +12,8 @@ from stable_baselines3.common.type_aliases import GymEnv,MaybeCallback,Schedule
 from stable_baselines3.common.noise import ActionNoise
 from stable_baselines3.common.utils import get_parameters_by_name,polyak_update
 from torch.nn import functional as F
-
+import os
+import csv
 SelfTD3 = TypeVar("SelfTD3", bound="TD3")
 
 class TD3(OffPolicyAlgorithm):
@@ -107,59 +108,135 @@ class TD3(OffPolicyAlgorithm):
 
     def train(self, gradient_steps: int, batch_size: int = 100) -> None:
         self.policy.set_training_mode(True)
-        self._update_learning_rate([self.actor.optimizer,self.critic.optimizer])
+        self._update_learning_rate([self.actor.optimizer, self.critic.optimizer])
 
-        actor_losses,critic_losses = [],[]
-
+        actor_losses, critic_losses = [], []
+        group_weights_critic_history = []
+        group_weights_actor_history = []
 
         print(f"参数更新的步数为:{gradient_steps}")
         for _ in range(gradient_steps):
-            self._n_updates+=1
+            self._n_updates += 1
             replay_data = self.replay_buffer.sample(batch_size, env=self._vec_normalize_env)
 
+            # ==========================================
+            # A. 计算 Target Q 值 (在虚拟世界中评估)
+            # ==========================================
             with th.no_grad():
-                '给动作加噪声'
-                '利用nexg_s获取next_action'
-                noise = replay_data.actions.clone().data.normal_(0, self.target_policy_noise)
-                noise = noise.clamp(-self.target_noise_clip,self.target_noise_clip)
-                next_actions = (self.actor_target(replay_data.next_observations) + noise).clamp(-1, 1)
+                # 1. Target Actor 决定下一动作 (DAFS_AC 使用自己的滤镜)
+                if self.state_selection_pattern == "DAFS_AC":
+                    next_features_a = self.policy.get_observation_feature(replay_data.next_observations)
+                    next_weights_a, _ = self.policy.StateSelectionMoudleActor(next_features_a)
+                    next_s_prime_actor = next_weights_a * next_features_a
+                    next_actions = self.actor_target(replay_data.next_observations, features=next_s_prime_actor)
+                else:
+                    next_actions = self.actor_target(replay_data.next_observations)
 
-                '双Q函数取最小值'
-                '在利用next_action计算得到对应的target_q'
-                next_q_values = th.cat(self.critic_target(replay_data.next_observations, next_actions), dim=1)
+                # 给动作加平滑噪声 (TD3 独有)
+                noise = replay_data.actions.clone().data.normal_(0, self.target_policy_noise)
+                noise = noise.clamp(-self.target_noise_clip, self.target_noise_clip)
+                next_actions = (next_actions + noise).clamp(-1, 1)
+
+                # 2. Target Critic 在自己的虚拟世界评估双 Q 值
+                if self.state_selection_pattern in ["DAFS", "DAFS_AC"]:
+                    next_features_c = self.policy.get_observation_feature(replay_data.next_observations)
+                    next_weights_c, _ = self.policy.StateSelectionMoudleCritic(next_features_c)
+                    next_s_prime_critic = next_weights_c * next_features_c
+                    next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
+                else:
+                    next_q_values = th.cat(self.critic_target(replay_data.next_observations, next_actions), dim=1)
+
                 next_q_values, _ = th.min(next_q_values, dim=1, keepdim=True)
                 target_q_values = replay_data.rewards + (1 - replay_data.dones) * self.gamma * next_q_values
 
-            '计算(Q(S,A)-target_Q(s,a))'
-            current_q_values = self.critic(replay_data.observations, replay_data.actions)
+            # ==========================================
+            # B. 更新 Critic & Critic 的 DAFS 模块
+            # ==========================================
+            self.critic.optimizer.zero_grad()
+            s_prime_critic = None
+
+            if self.state_selection_pattern in ["DAFS", "DAFS_AC"]:
+                current_q_values, _, group_weights_critic, s_prime_critic = self.policy.critic_with_state_selection(
+                    replay_data.observations, replay_data.actions
+                )
+                group_weights_critic_history.append(group_weights_critic.mean(dim=0).detach().cpu().numpy())
+            else:
+                current_q_values = self.critic(replay_data.observations, replay_data.actions)
+
             critic_loss = sum(F.mse_loss(current_q, target_q_values) for current_q in current_q_values)
             assert isinstance(critic_loss, th.Tensor)
             critic_losses.append(critic_loss.item())
 
-            self.critic.optimizer.zero_grad()
             critic_loss.backward()
             self.critic.optimizer.step()
 
-            if self._n_updates % self.policy_delay==0:
-                '计算actor损失,-Exp[Q(s,a)]'
-                '但是这里的a还需要通过actor网络计算得到'
-                actor_loss = -self.critic.q1_forward(replay_data.observations, self.actor(replay_data.observations)).mean()
+            # ==========================================
+            # C. 更新 Actor & Actor 的 DAFS 模块 (延迟更新)
+            # ==========================================
+            if self._n_updates % self.policy_delay == 0:
+                self.actor.optimizer.zero_grad()
+
+                # 1. Actor 生成新动作 (DAFS_AC 使用带有梯度的 Actor 滤镜)
+                if self.state_selection_pattern == "DAFS_AC":
+                    features_a = self.policy.get_observation_feature(replay_data.observations)
+                    weights_a, group_weights_actor = self.policy.StateSelectionMoudleActor(features_a)
+                    s_prime_actor = weights_a * features_a
+                    actions_pi = self.actor(replay_data.observations, features=s_prime_actor)
+                    group_weights_actor_history.append(group_weights_actor.mean(dim=0).detach().cpu().numpy())
+                else:
+                    actions_pi = self.actor(replay_data.observations)
+
+                # 2. Critic 对 Actor 打分 (严格隔离梯度！)
+                if s_prime_critic is not None:
+                    s_prime_critic_detached = s_prime_critic.detach()
+                    # 【修复点 2】：同样使用 .get_q_values 来跳过特征提取阶段
+                    q1_pi = self.critic.get_q_values(s_prime_critic_detached, actions_pi)[0]
+                else:
+                    q1_pi = self.critic.q1_forward(replay_data.observations, actions_pi)
+
+                # 3. TD3 的 Actor 损失是最大化 Q 值，即最小化 -Q
+                actor_loss = -q1_pi.mean()
                 actor_losses.append(actor_loss.item())
 
-                self.actor.optimizer.zero_grad()
                 actor_loss.backward()
                 self.actor.optimizer.step()
-                'target和actor同步更新'
+
+                # Target 网络同步更新
                 polyak_update(self.critic.parameters(), self.critic_target.parameters(), self.tau)
                 polyak_update(self.actor.parameters(), self.actor_target.parameters(), self.tau)
-                # Copy running stats, see GH issue #996
                 polyak_update(self.critic_batch_norm_stats, self.critic_batch_norm_stats_target, 1.0)
                 polyak_update(self.actor_batch_norm_stats, self.actor_batch_norm_stats_target, 1.0)
 
-            self.logger.record("train/n_updates", self._n_updates, exclude="tensorboard")
-            if len(actor_losses) > 0:
-                self.logger.record("train/actor_loss", np.mean(actor_losses))
-            self.logger.record("train/critic_loss", np.mean(critic_losses))
+        # ====== CSV 记录部分 ======
+        weight_critic_path = os.path.join(self.save_path, "critic.csv")
+        if len(group_weights_critic_history) > 0:
+            mean_weights_c = np.mean(group_weights_critic_history, axis=0)
+            file_exists = os.path.exists(weight_critic_path)
+            with open(weight_critic_path, mode='a', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                if not file_exists:
+                    header = list(self.seg_state_dict.keys()) if self.seg_state_dict else [f"group_{i}" for i in
+                                                                                           range(len(mean_weights_c))]
+                    writer.writerow(header)
+                writer.writerow(mean_weights_c.tolist())
+
+        weight_actor_path = os.path.join(self.save_path, "actor.csv")
+        if len(group_weights_actor_history) > 0:
+            mean_weights_a = np.mean(group_weights_actor_history, axis=0)
+            file_exists = os.path.exists(weight_actor_path)
+            with open(weight_actor_path, mode='a', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                if not file_exists:
+                    header = list(self.seg_state_dict.keys()) if self.seg_state_dict else [f"group_{i}" for i in
+                                                                                           range(len(mean_weights_a))]
+                    writer.writerow(header)
+                writer.writerow(mean_weights_a.tolist())
+
+        # 日志输出
+        self.logger.record("train/n_updates", self._n_updates, exclude="tensorboard")
+        if len(actor_losses) > 0:
+            self.logger.record("train/actor_loss", np.mean(actor_losses))
+        self.logger.record("train/critic_loss", np.mean(critic_losses))
 
     def learn(
         self: SelfTD3,
@@ -169,7 +246,9 @@ class TD3(OffPolicyAlgorithm):
         tb_log_name: str = "TD3",
         reset_num_timesteps: bool = True,
         progress_bar: bool = False,
+        save_path: str = None,
     ) -> SelfTD3:
+        self.save_path = save_path
         return super().learn(
             total_timesteps=total_timesteps,
             callback=callback,

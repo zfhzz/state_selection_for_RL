@@ -100,4 +100,5 @@ class DDPG(TD3):
             tb_log_name=tb_log_name,
             reset_num_timesteps=reset_num_timesteps,
             progress_bar=progress_bar,
+            save_path=save_path
         )

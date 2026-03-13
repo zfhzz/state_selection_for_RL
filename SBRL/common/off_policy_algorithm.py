@@ -144,7 +144,9 @@ class OffPolicyAlgorithm(BaseAlgorithm):
                 optimize_memory_usage=self.optimize_memory_usage,
                 **replay_buffer_kwargs,  # pytype:disable=wrong-keyword-args
             )
-        print(self.policy_class)
+        if self.state_selection_pattern is not None:
+            self.policy_kwargs["state_selection_pattern"] = self.state_selection_pattern
+            self.policy_kwargs["seg_state_dict"] = self.seg_state_dict
         self.policy = self.policy_class(
             self.observation_space,
             self.action_space,

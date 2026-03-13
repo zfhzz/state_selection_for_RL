@@ -36,7 +36,7 @@ from carla_env.state_commons import load_vae,create_encode_state_fn
 from carla_env.rewards import reward_functions
 from utils import parse_wrapper_class,write_json,HParamCallback,TensorboardCallback,get_space_dim
 
-from  SBRL import PPO,SAC,DDPG
+from  SBRL import PPO,DDPG,SAC
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.callbacks import CheckpointCallback
 log_dir='tensorboard'
@@ -71,7 +71,7 @@ invalid_range=[-1,1] #无关变量的范围,只有两个维度 如[-1,1]
 #SAC
 "DAFS:只修改了Q(s,a)当中的s为s'"
 "DAFS_AC:将修改过后的s'输入到critic当中，生成新的a',利用Q(s',a')取拟合targetQ"
-state_selection_pattern="DAFS"
+state_selection_pattern="DAFS_AC"
 extend_dim=1 #启动维度扩展，主要扩展一维向量
 use_normalization=False #是否启动向量标准化
 town=2

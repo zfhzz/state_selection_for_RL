@@ -1,9 +1,10 @@
-from typing import Any, Dict, List, Optional, Type, Union
+from typing import Any, Dict, List, Optional, Type, Union, Tuple
 
 import torch as th
 from gymnasium import spaces
 from torch import nn
 
+from SBRL.common.AttentionNet import DAFS_AttentionEvaluationModule
 from SBRL.common.policies import BasePolicy,ContinuousCritic
 from stable_baselines3.common.preprocessing import get_action_dim
 from stable_baselines3.common.type_aliases import Schedule
@@ -58,13 +59,15 @@ class Actor(BasePolicy):
         )
         return data
 
-    def forward(self, obs: th.Tensor) -> th.Tensor:
-        features = self.extract_features(obs, self.features_extractor)
+    def forward(self, obs: th.Tensor, features: Optional[th.Tensor] = None) -> th.Tensor:
+        if features is None:
+            features = self.extract_features(obs, self.features_extractor)
         return self.mu(features)
 
-    def _predict(self, observation: th.Tensor, deterministic: bool = False) -> th.Tensor:
-        return self(observation)
-
+    def _predict(self, observation: th.Tensor, deterministic: bool = False,
+                 features: Optional[th.Tensor] = None) -> th.Tensor:
+        # TD3 默认是确定性策略，deterministic 参数在预测时不影响行为
+        return self.forward(observation, features=features)
 
 
 class TD3Policy(BasePolicy):
@@ -106,9 +109,6 @@ class TD3Policy(BasePolicy):
                 net_arch = [400, 300]
         self.seg_state_dict = seg_state_dict
         self.state_selection_pattern = state_selection_pattern
-        print(seg_state_dict)
-        print(state_selection_pattern)
-        assert False
         actor_arch, critic_arch = get_actor_critic_arch(net_arch)
         self.net_arch = net_arch
         self.activation_fn = activation_fn
@@ -128,6 +128,11 @@ class TD3Policy(BasePolicy):
                 "share_features_extractor": share_features_extractor,
             }
         )
+        if self.state_selection_pattern == "DAFS":
+            self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
+        elif self.state_selection_pattern == "DAFS_AC":
+            self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
+            self.StateSelectionMoudleActor = DAFS_AttentionEvaluationModule(seg_state_dict)
 
         self.share_features_extractor = share_features_extractor
 
@@ -139,20 +144,36 @@ class TD3Policy(BasePolicy):
         self.actor_target.load_state_dict(self.actor.state_dict())
         '设置动作网络和目标动作网络'
 
+        actor_parameters = list(self.actor.parameters())
+        if hasattr(self, "StateSelectionMoudleActor"):
+            actor_parameters += list(self.StateSelectionMoudleActor.parameters())
+            print(">>> TD3: DAFS Actor 模块已成功加入 Actor 优化器参数列表")
+
         self.actor.optimizer = self.optimizer_class(
             self.actor.parameters(),
             lr=lr_schedule(1),
             **self.optimizer_kwargs,
         )
 
+        # ==========================================
+        # 2. 构建 Critic 及其优化器
+        # ==========================================
         if self.share_features_extractor:
             self.critic = self.make_critic(features_extractor=self.actor.features_extractor)
             self.critic_target = self.make_critic(features_extractor=self.actor_target.features_extractor)
+            critic_parameters = [param for name, param in self.critic.named_parameters() if
+                                 "features_extractor" not in name]
         else:
-            self.critic  = self.make_critic(features_extractor=None)
+            self.critic = self.make_critic(features_extractor=None)
             self.critic_target = self.make_critic(features_extractor=None)
+            critic_parameters = list(self.critic.parameters())
+
+        if hasattr(self, "StateSelectionMoudleCritic"):
+            critic_parameters += list(self.StateSelectionMoudleCritic.parameters())
+            print(">>> TD3: DAFS Critic 模块已成功加入 Critic 优化器参数列表")
 
         self.critic_target.load_state_dict(self.critic.state_dict())
+
         self.critic.optimizer = self.optimizer_class(
             self.critic.parameters(),
             lr=lr_schedule(1),  # type: ignore[call-arg]
@@ -189,7 +210,14 @@ class TD3Policy(BasePolicy):
         return ContinuousCritic(**critic_kwargs).to(self.device)
 
     def _predict(self, observation: th.Tensor, deterministic: bool = False) -> th.Tensor:
-        return self.actor(observation)
+        if self.state_selection_pattern == "DAFS_AC":
+            features = self.get_observation_feature(observation)
+            with th.no_grad():
+                weights_a, _ = self.StateSelectionMoudleActor(features)
+                s_prime_actor = weights_a * features
+            return self.actor(observation, features=s_prime_actor)
+        else:
+            return self.actor(observation)
 
     def forward(self, observation: th.Tensor, deterministic: bool = False) -> th.Tensor:
         return self._predict(observation, deterministic=deterministic)
@@ -198,6 +226,22 @@ class TD3Policy(BasePolicy):
         self.actor.set_training_mode(mode)
         self.critic.set_training_mode(mode)
         self.training = mode
+
+    def get_observation_feature(self, observation: th.Tensor):
+        return self.critic.get_observation_feature(observation)
+
+    def critic_with_state_selection(self, observation: th.Tensor, actions: th.Tensor) -> Tuple[
+        Tuple[th.Tensor, ...], th.Tensor, th.Tensor, th.Tensor]:
+        # 1. 获取原始特征
+        features = self.get_observation_feature(observation)
+        # 2. 通过注意力模块计算权重
+        final_feature_weights_critic, group_weights_critic = self.StateSelectionMoudleCritic(features)
+        # 3. 得到“虚拟世界”状态 s_prime
+        s_prime = final_feature_weights_critic * features
+        # 4. Critic 在虚拟世界中评估动作
+        q_values = self.critic.get_q_values(s_prime, actions)
+        # 返回 Q值、扩展后的权重、组权重、以及 虚拟状态s_prime
+        return q_values, final_feature_weights_critic, group_weights_critic, s_prime
 
 MlpPolicy = TD3Policy
 
@@ -247,6 +291,8 @@ class MultiInputPolicy(TD3Policy):
         optimizer_kwargs: Optional[Dict[str, Any]] = None,
         n_critics: int = 2,
         share_features_extractor: bool = False,
+        seg_state_dict: Dict[str, int] = None,
+        state_selection_pattern: str = None,
     ):
         super().__init__(
             observation_space,
@@ -261,5 +307,7 @@ class MultiInputPolicy(TD3Policy):
             optimizer_kwargs,
             n_critics,
             share_features_extractor,
+            seg_state_dict,
+            state_selection_pattern,
         )
 
