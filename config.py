@@ -48,6 +48,7 @@ states = {
           "angle_next_waypoint", "maneuver","altitude_data","Lidar_data"],
     "6": ["steer","waypoints", "throttle","angle_next_waypoint","maneuver"],
     "7": ["altitude_data","Lidar_data","maneuver","angle_next_waypoint","steer","throttle","waypoints"],
+    "8": ["altitude_data","Lidar_data","maneuver","angle_next_waypoint","steer","throttle","waypoints","speed"],
 }
 
 reward_params = {
@@ -140,8 +141,8 @@ _CONFIG_5={
 _CONFIG_6 = {
     "algorithm": "DDPG",
     "algorithm_param": algorithm_params["DDPG"],
-    "state": states["3"],
-    "vae_model": "vae_64",
+    "state": states["8"],
+    "vae_model": None,
     "action_smoothing": 0.75,
     "reward_fn": "reward_fn5",
     "reward_params": reward_params["reward_fn_5_default"],

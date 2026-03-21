@@ -324,7 +324,6 @@ class OffPolicyAlgorithm(BaseAlgorithm):
                         self._dump_logs()
 
         callback.on_rollout_end()
-
         return RolloutReturn(num_collected_steps*env.num_envs,num_collected_episodes,continue_training)
 
     def _sample_action(

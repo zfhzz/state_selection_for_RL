@@ -150,7 +150,7 @@ class TD3Policy(BasePolicy):
             print(">>> TD3: DAFS Actor 模块已成功加入 Actor 优化器参数列表")
 
         self.actor.optimizer = self.optimizer_class(
-            self.actor.parameters(),
+            actor_parameters,
             lr=lr_schedule(1),
             **self.optimizer_kwargs,
         )
@@ -175,7 +175,7 @@ class TD3Policy(BasePolicy):
         self.critic_target.load_state_dict(self.critic.state_dict())
 
         self.critic.optimizer = self.optimizer_class(
-            self.critic.parameters(),
+            critic_parameters,
             lr=lr_schedule(1),  # type: ignore[call-arg]
             **self.optimizer_kwargs,
         )
@@ -211,7 +211,7 @@ class TD3Policy(BasePolicy):
 
     def _predict(self, observation: th.Tensor, deterministic: bool = False) -> th.Tensor:
         if self.state_selection_pattern == "DAFS_AC":
-            features = self.get_observation_feature(observation)
+            features = self.actor.extract_features(observation,self.actor.features_extractor)
             with th.no_grad():
                 weights_a, _ = self.StateSelectionMoudleActor(features)
                 s_prime_actor = weights_a * features

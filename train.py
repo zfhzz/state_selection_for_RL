@@ -21,7 +21,7 @@ parser.add_argument("--total_timesteps",type=int,default=1e6,help="总的训练�
 parser.add_argument("--no_render",action="store_false",help="是否采用无渲染模式")
 parser.add_argument("--fps", type=int, default=15, help="环境帧数")
 parser.add_argument("--num_checkpoints", type=int, default=10, help="检查点频率")
-parser.add_argument("--config",type=str,default="2",help="采用的算法config")
+parser.add_argument("--config",type=str,default="3",help="采用的算法config")
 parser.add_argument("--reload_model", type=str, default="", help="Path to a model to reload")
 
 args = vars(parser.parse_args())
@@ -68,9 +68,12 @@ invalid_range=[-1,1] #无关变量的范围,只有两个维度 如[-1,1]
 "DAFS_AC_full_state"
 "MADA：Multi-head Action-Decoupled Adaptive 将动作拆分,critic还是保持不变"
 "MADAA：Multi-head Action-Decoupled Adaptive-atonic 将动作拆分到原子级别的动作"
-#SAC
+#SAC,DDPG
 "DAFS:只修改了Q(s,a)当中的s为s'"
 "DAFS_AC:将修改过后的s'输入到critic当中，生成新的a',利用Q(s',a')取拟合targetQ"
+"model_feature:"
+"E2E-hard"
+"E2E-soft"
 state_selection_pattern="DAFS_AC"
 extend_dim=1 #启动维度扩展，主要扩展一维向量
 use_normalization=False #是否启动向量标准化

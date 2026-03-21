@@ -125,7 +125,7 @@ class TD3(OffPolicyAlgorithm):
             with th.no_grad():
                 # 1. Target Actor 决定下一动作 (DAFS_AC 使用自己的滤镜)
                 if self.state_selection_pattern == "DAFS_AC":
-                    next_features_a = self.policy.get_observation_feature(replay_data.next_observations)
+                    next_features_a = self.actor_target.extract_features(replay_data.next_observations, self.actor_target.features_extractor)
                     next_weights_a, _ = self.policy.StateSelectionMoudleActor(next_features_a)
                     next_s_prime_actor = next_weights_a * next_features_a
                     next_actions = self.actor_target(replay_data.next_observations, features=next_s_prime_actor)
@@ -139,7 +139,7 @@ class TD3(OffPolicyAlgorithm):
 
                 # 2. Target Critic 在自己的虚拟世界评估双 Q 值
                 if self.state_selection_pattern in ["DAFS", "DAFS_AC"]:
-                    next_features_c = self.policy.get_observation_feature(replay_data.next_observations)
+                    next_features_c = self.critic_target.extract_features(replay_data.next_observations, self.critic_target.features_extractor)
                     next_weights_c, _ = self.policy.StateSelectionMoudleCritic(next_features_c)
                     next_s_prime_critic = next_weights_c * next_features_c
                     next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
@@ -178,7 +178,7 @@ class TD3(OffPolicyAlgorithm):
 
                 # 1. Actor 生成新动作 (DAFS_AC 使用带有梯度的 Actor 滤镜)
                 if self.state_selection_pattern == "DAFS_AC":
-                    features_a = self.policy.get_observation_feature(replay_data.observations)
+                    features_a = self.actor.extract_features(replay_data.observations, self.actor.features_extractor)
                     weights_a, group_weights_actor = self.policy.StateSelectionMoudleActor(features_a)
                     s_prime_actor = weights_a * features_a
                     actions_pi = self.actor(replay_data.observations, features=s_prime_actor)

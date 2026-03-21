@@ -169,7 +169,7 @@ class SAC(OffPolicyAlgorithm):
             # ==========================================
             # Actor 使用最原始的 observations 探索
             if self.state_selection_pattern == "DAFS_AC":
-                features_a = self.policy.get_observation_feature(replay_data.observations)
+                features_a = self.actor.extract_features(replay_data.observations,self.actor.features_extractor)
                 weights_a, _ = self.policy.StateSelectionMoudleActor(features_a)
                 s_prime_actor = weights_a * features_a
                 actions_pi_raw, log_prob_raw = self.actor.action_log_prob(replay_data.observations,features=s_prime_actor)
@@ -194,7 +194,7 @@ class SAC(OffPolicyAlgorithm):
             with th.no_grad():
                 # 1. Actor 根据原始下一状态 (真实世界) 决定下一动作
                 if self.state_selection_pattern=="DAFS_AC":
-                    next_features_a = self.policy.get_observation_feature(replay_data.next_observations)
+                    next_features_a = self.actor.extract_features(replay_data.next_observations,self.actor.features_extractor)
                     next_weights_a, _ = self.policy.StateSelectionMoudleActor(next_features_a)
                     next_s_prime_actor = next_weights_a * next_features_a
                     next_actions, next_log_prob = self.actor.action_log_prob(replay_data.next_observations,
@@ -204,11 +204,12 @@ class SAC(OffPolicyAlgorithm):
 
                 # 2. Target Critic 必须在虚拟世界评估，因此也要经过 DAFS 筛选
                 if self.state_selection_pattern in ["DAFS","DAFS_AC"]:
-                    next_features = self.policy.get_observation_feature(replay_data.next_observations)
-                    next_weights, _ = self.policy.StateSelectionMoudleCritic(next_features)
-                    next_s_prime = next_weights * next_features
-                    # Target Critic 使用筛选后的状态评估
-                    next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime, next_actions), dim=1)
+                    next_features_c = self.critic_target.extract_features(replay_data.next_observations,
+                                                                          self.critic_target.features_extractor)
+                    next_weights_c, _ = self.policy.StateSelectionMoudleCritic(next_features_c)
+                    next_s_prime_critic = next_weights_c * next_features_c
+                    # 直接调用 get_q_values 避开二次提取
+                    next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
                 else:
                     next_q_values = th.cat(self.critic_target(replay_data.next_observations, next_actions), dim=1)
 
@@ -244,7 +245,7 @@ class SAC(OffPolicyAlgorithm):
 
             # 1. Actor 在【真实世界】重新采样动作（不带入特征，就是纯粹的SAC）
             if self.state_selection_pattern == "DAFS_AC":
-                features_a = self.policy.get_observation_feature(replay_data.observations)
+                features_a = self.actor.extract_features(replay_data.observations, self.actor.features_extractor)
                 weights_a, group_weights_actor = self.policy.StateSelectionMoudleActor(features_a)
                 s_prime_actor = weights_a * features_a
                 actions_pi, log_prob = self.actor.action_log_prob(replay_data.observations, features=s_prime_actor)

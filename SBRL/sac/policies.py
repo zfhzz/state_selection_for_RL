@@ -307,7 +307,7 @@ class SACPolicy(BasePolicy):
 
     def _predict(self, observation: th.Tensor, deterministic: bool = False) -> th.Tensor:
         if self.state_selection_pattern == "DAFS_AC":
-            features = self.get_observation_feature(observation)
+            features = self.actor.extract_features(observation,self.actor.features_extractor)
             with th.no_grad():
                 weights_a, _ = self.StateSelectionMoudleActor(features)
                 s_prime_actor = weights_a * features
