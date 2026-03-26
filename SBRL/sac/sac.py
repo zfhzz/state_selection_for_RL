@@ -72,6 +72,8 @@ class SAC(OffPolicyAlgorithm):
         _init_setup_model: bool = True,
         seg_state_dict: Dict[str, int] = None,
         state_selection_pattern:str=None,
+        feature_weights_actor: List[float]=None,
+        feature_weights_critic: List[float]=None,
     ):
         if policy_kwargs is not None:
             policy_kwargs.update({
@@ -106,6 +108,8 @@ class SAC(OffPolicyAlgorithm):
             support_multi_env=True,
             seg_state_dict=seg_state_dict,
             state_selection_pattern=state_selection_pattern,
+            feature_weights_actor=feature_weights_actor,
+            feature_weights_critic=feature_weights_critic,
         )
         self.target_entropy = target_entropy
         self.log_ent_coef = None
@@ -158,6 +162,19 @@ class SAC(OffPolicyAlgorithm):
 
         ent_coef_losses, ent_coefs = [], []
         actor_losses, critic_losses = [], []
+        fixed_w_actor = None
+        fixed_w_critic = None
+        if self.state_selection_pattern == "fixed_feature":
+            # 将传入的 List[float] 广播为全量特征维度向量
+            if self.policy.feature_weights_actor is not None:
+                w_a = th.tensor(self.policy.feature_weights_actor, device=self.device)
+                fixed_w_actor = th.cat(
+                    [w_a[i].repeat(dim) for i, (name, dim) in enumerate(self.seg_state_dict.items())]).view(1, -1)
+
+            if self.policy.feature_weights_critic is not None:
+                w_c = th.tensor(self.policy.feature_weights_critic, device=self.device)
+                fixed_w_critic = th.cat(
+                    [w_c[i].repeat(dim) for i, (name, dim) in enumerate(self.seg_state_dict.items())]).view(1, -1)
 
         for gradient_step in range(gradient_steps):
             replay_data = self.replay_buffer.sample(batch_size, env=self._vec_normalize_env)
@@ -173,6 +190,11 @@ class SAC(OffPolicyAlgorithm):
                 weights_a, _ = self.policy.StateSelectionMoudleActor(features_a)
                 s_prime_actor = weights_a * features_a
                 actions_pi_raw, log_prob_raw = self.actor.action_log_prob(replay_data.observations,features=s_prime_actor)
+            elif self.state_selection_pattern == "fixed_feature":
+                features_a = self.actor.extract_features(replay_data.observations,self.actor.features_extractor)
+                s_prime_actor = fixed_w_actor * features_a
+                actions_pi_raw, log_prob_raw = self.actor.action_log_prob(replay_data.observations,
+                                                                          features=s_prime_actor)
             else:
                 actions_pi_raw, log_prob_raw = self.actor.action_log_prob(replay_data.observations)
             log_prob_raw = log_prob_raw.reshape(-1, 1)
@@ -199,6 +221,12 @@ class SAC(OffPolicyAlgorithm):
                     next_s_prime_actor = next_weights_a * next_features_a
                     next_actions, next_log_prob = self.actor.action_log_prob(replay_data.next_observations,
                                                                              features=next_s_prime_actor)
+                elif self.state_selection_pattern == "fixed_feature":
+                    next_features_a = self.actor.extract_features(replay_data.next_observations,
+                                                                  self.actor.features_extractor)
+                    next_s_prime_actor = fixed_w_actor * next_features_a
+                    next_actions, next_log_prob = self.actor.action_log_prob(replay_data.next_observations,
+                                                                             features=next_s_prime_actor)
                 else:
                     next_actions, next_log_prob = self.actor.action_log_prob(replay_data.next_observations)
 
@@ -209,6 +237,11 @@ class SAC(OffPolicyAlgorithm):
                     next_weights_c, _ = self.policy.StateSelectionMoudleCritic(next_features_c)
                     next_s_prime_critic = next_weights_c * next_features_c
                     # 直接调用 get_q_values 避开二次提取
+                    next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
+                elif self.state_selection_pattern == "fixed_feature":
+                    next_features_c = self.critic_target.extract_features(replay_data.next_observations,
+                                                                          self.critic_target.features_extractor)
+                    next_s_prime_critic = fixed_w_critic * next_features_c
                     next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
                 else:
                     next_q_values = th.cat(self.critic_target(replay_data.next_observations, next_actions), dim=1)
@@ -229,6 +262,11 @@ class SAC(OffPolicyAlgorithm):
                     replay_data.observations, replay_data.actions
                 )
                 group_weights_critic_history.append(group_weights_critic.mean(dim=0).detach().cpu().numpy())
+            elif self.state_selection_pattern == "fixed_feature":
+                features_c = self.critic.extract_features(replay_data.observations, self.critic.features_extractor)
+                s_prime_critic = fixed_w_critic * features_c
+                current_q_values = self.critic.get_q_values(s_prime_critic, replay_data.actions)
+                s_prime_detached = s_prime_critic  # 静态权重不需要 detach，但为了逻辑统一可以保留
             else:
                 current_q_values = self.critic(replay_data.observations, replay_data.actions)
 
@@ -250,6 +288,10 @@ class SAC(OffPolicyAlgorithm):
                 s_prime_actor = weights_a * features_a
                 actions_pi, log_prob = self.actor.action_log_prob(replay_data.observations, features=s_prime_actor)
                 group_weights_actor_history.append(group_weights_actor.mean(dim=0).detach().cpu().numpy())
+            elif self.state_selection_pattern == "fixed_feature":
+                features_a = self.actor.extract_features(replay_data.observations, self.actor.features_extractor)
+                s_prime_actor = fixed_w_actor * features_a
+                actions_pi, log_prob = self.actor.action_log_prob(replay_data.observations, features=s_prime_actor)
             else:
                 actions_pi, log_prob = self.actor.action_log_prob(replay_data.observations)
 

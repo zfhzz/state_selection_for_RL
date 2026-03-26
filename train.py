@@ -1,7 +1,6 @@
 import warnings
 import os
 
-
 warnings.filterwarnings("ignore")
 os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
 import subprocess
@@ -21,7 +20,7 @@ parser.add_argument("--total_timesteps",type=int,default=1e6,help="总的训练�
 parser.add_argument("--no_render",action="store_false",help="是否采用无渲染模式")
 parser.add_argument("--fps", type=int, default=15, help="环境帧数")
 parser.add_argument("--num_checkpoints", type=int, default=10, help="检查点频率")
-parser.add_argument("--config",type=str,default="3",help="采用的算法config")
+parser.add_argument("--config",type=str,default="2",help="采用的算法config")
 parser.add_argument("--reload_model", type=str, default="", help="Path to a model to reload")
 
 args = vars(parser.parse_args())
@@ -30,7 +29,7 @@ config.set_config(args["config"])
 # from stable_baselines3 import SAC,PPO,DDPG
 # from stable_baselines3.common.logger import configure
 
-from config import CONFIG
+from config import CONFIG, feature_weights_critic
 from carla_env.envs.carla_route_env import CarlaRouteEnv
 from carla_env.state_commons import load_vae,create_encode_state_fn
 from carla_env.rewards import reward_functions
@@ -71,15 +70,41 @@ invalid_range=[-1,1] #无关变量的范围,只有两个维度 如[-1,1]
 #SAC,DDPG
 "DAFS:只修改了Q(s,a)当中的s为s'"
 "DAFS_AC:将修改过后的s'输入到critic当中，生成新的a',利用Q(s',a')取拟合targetQ"
-"model_feature:"
+"fixed_feature"
 "E2E-hard"
 "E2E-soft"
-state_selection_pattern="DAFS_AC"
+state_selection_pattern="fixed_feature"
 extend_dim=1 #启动维度扩展，主要扩展一维向量
 use_normalization=False #是否启动向量标准化
 town=2
 #加载state
 observation_space, encode_state_fn, decode_vae_fn,seg_state_dict= create_encode_state_fn(vae, CONFIG["state"],invalid_variable,invalid_range,extend_dim,use_normalization)
+
+# --- 权重字典转化为有序数值列表 (List/Tensor) ---
+# 1. 确定当前状态包含的所有特征，并按字典序排序
+# 注意：CONFIG["state"] 是特征名列表，vae_latent 和 invalid_var 是额外加入的
+all_active_features = list(CONFIG["state"])
+if CONFIG["vae_model"]:
+    all_active_features.append("vae_latent")
+if invalid_variable:
+    for i in range(len(invalid_variable)):
+        all_active_features.append(f"invalid_var_{i}")
+
+# 2. 关键：执行字典序排序，确保与 Gym 的 Dict 空间对齐
+sorted_feature_names = sorted(all_active_features)
+
+# 3. 构造数值列表格式的字典
+# 结果形式为 {"actor": [0.99, 0.51, ...], "critic": [0.99, 0.44, ...]}
+feature_weights_num_dict = {
+    "actor": [config.feature_weights_actor.get(name, 1.0) for name in sorted_feature_names],
+    "critic": [config.feature_weights_critic.get(name, 1.0) for name in sorted_feature_names]
+}
+
+# 打印转换结果，方便调试
+if state_selection_pattern == "fixed_feature":
+    print(f"[INFO] 特征排序顺序: {sorted_feature_names}")
+    print(f"[INFO] Actor 数值权重: {feature_weights_num_dict['actor']}")
+    print(f"[INFO] Critic 数值权重: {feature_weights_num_dict['critic']}")
 
 
 env=None
@@ -96,7 +121,14 @@ for wrapper_class_str in CONFIG["wrappers"]:
     env = wrap_class(env, *wrap_params)
 
 if reload_model == "":
-    model = AlgorithmRL('MultiInputPolicy',env,verbose=1,seed=seed,tensorboard_log=log_dir,device='cuda',**CONFIG["algorithm_param"],seg_state_dict=seg_state_dict,state_selection_pattern=state_selection_pattern)
+    model = AlgorithmRL('MultiInputPolicy',env,verbose=1,
+                        seed=seed,tensorboard_log=log_dir,
+                        device='cuda',**CONFIG["algorithm_param"],
+                        seg_state_dict=seg_state_dict,
+                        state_selection_pattern=state_selection_pattern,
+                        feature_weights_actor=feature_weights_num_dict['actor'],
+                        feature_weights_critic=feature_weights_num_dict['critic']
+                        )
     model_suffix = f"{int(time.time())}_id{args['config']}"
 else:
     model = AlgorithmRL.load(reload_model, env=env, device='cuda', seed=seed, **CONFIG["algorithm_param"])

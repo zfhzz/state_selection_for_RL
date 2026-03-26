@@ -24,7 +24,7 @@ algorithm_params={
          tau=0.02,
          train_freq=64,
          gradient_steps=64,
-         learning_starts=10000,
+         learning_starts=100,
          use_sde=True,
          policy_kwargs=dict(log_std_init=-3, net_arch=[500, 300]),
      ),
@@ -45,10 +45,10 @@ states = {
     "3": ["steer", "throttle", "speed", "waypoints"],
     "4": ["steer", "throttle", "speed", "angle_next_waypoint", "maneuver", "distance_goal"],
     "5": ["steer", "throttle", "speed", "waypoints","imu_data",
-          "angle_next_waypoint", "maneuver","altitude_data","Lidar_data"],
+          "angle_next_waypoint", "maneuver","altitude_data","lidar_data"],
     "6": ["steer","waypoints", "throttle","angle_next_waypoint","maneuver"],
-    "7": ["altitude_data","Lidar_data","maneuver","angle_next_waypoint","steer","throttle","waypoints"],
-    "8": ["altitude_data","Lidar_data","maneuver","angle_next_waypoint","steer","throttle","waypoints","speed"],
+    "7": ["altitude_data","lidar_data","maneuver","angle_next_waypoint","steer","throttle","waypoints"],
+    "8": ["altitude_data","lidar_data","maneuver","angle_next_waypoint","steer","throttle","waypoints","speed"],
 }
 
 reward_params = {
@@ -153,7 +153,19 @@ _CONFIG_6 = {
 _CONFIG_7={
     "algorithm": "SAC",
     "algorithm_param": algorithm_params["SAC_BEST"],
-    "state": states["5"],
+    "state": states["7"],
+    "vae_model": None,
+    "action_smoothing": 0.75,
+    "reward_fn": "reward_fn5",
+    "reward_params": reward_params["reward_fn_5_best"],
+    "obs_res": (160, 80),
+    "seed": 100,
+    "wrappers": []
+}
+_CONFIG_8={
+    "algorithm": "SAC",
+    "algorithm_param": algorithm_params["SAC_BEST"],
+    "state": states["8"],
     "vae_model": None,
     "action_smoothing": 0.75,
     "reward_fn": "reward_fn5",
@@ -171,9 +183,74 @@ CONFIGS = {
     "5": _CONFIG_5,
     "6": _CONFIG_6,
     "7": _CONFIG_7,
+    "8": _CONFIG_8,
 }
 
 CONFIG = None
+#DDPG
+feature_weights_critic = {
+    "altitude_data": 0.9946517944335938,
+    "angle_next_waypoint": 0.6033046841621399,
+    "imu_data": 0.1627999097108841,
+    "invalid_var_0": 0.00882963091135025,
+    "invalid_var_1": 0.011714855208992958,
+    "invalid_var_2": 0.010921134613454342,
+    "lidar_data": 0.9994789958000183,
+    "maneuver": 0.9895426630973816,
+    "speed": 0.9579286575317383,
+    "steer": 0.9289872050285339,
+    "throttle": 0.9944193959236145,
+    "vae_latent": 0.5902103781700134,
+    "waypoints": 0.9947283864021301,
+}
+
+feature_weights_actor = {
+    "altitude_data": 0.8142852187156677,
+    "angle_next_waypoint": 0.9932556748390198,
+    "imu_data": 0.11016122251749039,
+    "invalid_var_0": 0.10350504517555237,
+    "invalid_var_1": 0.024675412103533745,
+    "invalid_var_2": 0.021998625248670578,
+    "lidar_data": 0.7175610065460205,
+    "maneuver": 0.9862673282623291,
+    "speed": 0.8173254728317261,
+    "steer": 0.9989685416221619,
+    "throttle": 0.9978266358375549,
+    "vae_latent": 0.3314960300922394,
+    "waypoints": 0.23197148740291595,
+}
+#SAC
+# feature_weights_critic = {
+#     "altitude_data": 0.9962235689163208,
+#     "angle_next_waypoint": 0.9888145327568054,
+#     "imu_data": 0.49465155601501465,
+#     "invalid_var_0": 0.02397884987294674,
+#     "invalid_var_1": 0.015113797970116138,
+#     "invalid_var_2": 0.0176237765699625,
+#     "lidar_data": 0.8142852187156677,
+#     "maneuver": 0.9932286143302917,
+#     "speed": 0.44172903895378113,
+#     "steer": 0.9912761449813843,
+#     "throttle": 0.9967185854911804,
+#     "vae_latent": 0.49306240677833557,
+#     "waypoints": 0.9639168977737427,
+# }
+#
+# feature_weights_actor = {
+#     "altitude_data": 0.9932556748390198,
+#     "angle_next_waypoint": 0.9923030734062195,
+#     "imu_data": 0.5871341228485107,
+#     "invalid_var_0": 0.10350504517555237,
+#     "invalid_var_1": 0.09429684281349182,
+#     "invalid_var_2": 0.09469428658485413,
+#     "lidar_data": 0.8142852187156677,
+#     "maneuver": 0.921623945236206,
+#     "speed": 0.5164821147918701,
+#     "steer": 0.9911620616912842,
+#     "throttle": 0.9949691295623779,
+#     "vae_latent": 0.5860557556152344,
+#     "waypoints": 0.6110145449638367,
+# }
 
 def set_config(config_name):
     global CONFIG

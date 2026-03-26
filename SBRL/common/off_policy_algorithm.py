@@ -59,6 +59,8 @@ class OffPolicyAlgorithm(BaseAlgorithm):
         supported_action_spaces: Optional[Tuple[Type[spaces.Space], ...]] = None,
         seg_state_dict:Dict[str, int] = None,
         state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             policy=policy,
@@ -92,7 +94,8 @@ class OffPolicyAlgorithm(BaseAlgorithm):
         self.seg_state_dict=seg_state_dict
         self.state_selection_pattern = state_selection_pattern
         self.train_freq = train_freq
-
+        self.feature_weights_actor = feature_weights_actor
+        self.feature_weights_critic = feature_weights_critic
 
         if sde_support:
             self.policy_kwargs["use_sde"] = self.use_sde
@@ -147,6 +150,8 @@ class OffPolicyAlgorithm(BaseAlgorithm):
         if self.state_selection_pattern is not None:
             self.policy_kwargs["state_selection_pattern"] = self.state_selection_pattern
             self.policy_kwargs["seg_state_dict"] = self.seg_state_dict
+            self.policy_kwargs["feature_weights_critic"]=self.feature_weights_critic
+            self.policy_kwargs["feature_weights_actor"] = self.feature_weights_actor
         self.policy = self.policy_class(
             self.observation_space,
             self.action_space,

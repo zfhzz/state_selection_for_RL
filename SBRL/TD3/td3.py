@@ -56,6 +56,8 @@ class TD3(OffPolicyAlgorithm):
         _init_setup_model: bool = True,
         seg_state_dict: Dict[str, int] = None,
         state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             policy,
@@ -83,6 +85,8 @@ class TD3(OffPolicyAlgorithm):
             support_multi_env=True,
             seg_state_dict=seg_state_dict,
             state_selection_pattern=state_selection_pattern,
+            feature_weights_actor=feature_weights_actor,
+            feature_weights_critic=feature_weights_critic,
         )
         self.policy_delay = policy_delay
         self.target_noise_clip = target_noise_clip
@@ -114,6 +118,19 @@ class TD3(OffPolicyAlgorithm):
         group_weights_critic_history = []
         group_weights_actor_history = []
 
+        # --- 统一化处理：获取静态权重 Tensor ---
+        device = self.device
+        fixed_w_actor = self.policy.actor_fixed_weights
+        fixed_w_critic = self.policy.critic_fixed_weights
+
+        if self.state_selection_pattern == "fixed_feature":
+            if hasattr(self.policy, "actor_fixed_weights"):
+                fixed_w_actor = self.policy.actor_fixed_weights
+            if hasattr(self.policy, "critic_fixed_weights"):
+                fixed_w_critic = self.policy.critic_fixed_weights
+        # print(fixed_w_actor)
+        # print(fixed_w_critic)
+        # assert False
         print(f"参数更新的步数为:{gradient_steps}")
         for _ in range(gradient_steps):
             self._n_updates += 1
@@ -129,6 +146,11 @@ class TD3(OffPolicyAlgorithm):
                     next_weights_a, _ = self.policy.StateSelectionMoudleActor(next_features_a)
                     next_s_prime_actor = next_weights_a * next_features_a
                     next_actions = self.actor_target(replay_data.next_observations, features=next_s_prime_actor)
+                elif self.state_selection_pattern == "fixed_feature":
+                    next_features_a = self.actor_target.extract_features(replay_data.next_observations,
+                                                                         self.actor_target.features_extractor)
+                    next_actions = self.actor_target(replay_data.next_observations,
+                                                     features=fixed_w_actor * next_features_a)
                 else:
                     next_actions = self.actor_target(replay_data.next_observations)
 
@@ -143,6 +165,9 @@ class TD3(OffPolicyAlgorithm):
                     next_weights_c, _ = self.policy.StateSelectionMoudleCritic(next_features_c)
                     next_s_prime_critic = next_weights_c * next_features_c
                     next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
+                elif self.state_selection_pattern == "fixed_feature":
+                    next_features_c = self.critic_target.extract_features(replay_data.next_observations,self.critic_target.features_extractor)
+                    next_q_values = th.cat(self.critic_target.get_q_values(fixed_w_critic * next_features_c, next_actions), dim=1)
                 else:
                     next_q_values = th.cat(self.critic_target(replay_data.next_observations, next_actions), dim=1)
 
@@ -160,6 +185,11 @@ class TD3(OffPolicyAlgorithm):
                     replay_data.observations, replay_data.actions
                 )
                 group_weights_critic_history.append(group_weights_critic.mean(dim=0).detach().cpu().numpy())
+            elif self.state_selection_pattern == "fixed_feature":
+                features_c = self.critic.extract_features(replay_data.next_observations, self.critic.features_extractor)
+                s_prime_fixed = fixed_w_critic * features_c
+                current_q_values = self.critic.get_q_values(s_prime_fixed, replay_data.actions)
+                s_prime_critic_detached = s_prime_fixed
             else:
                 current_q_values = self.critic(replay_data.observations, replay_data.actions)
 
@@ -183,6 +213,9 @@ class TD3(OffPolicyAlgorithm):
                     s_prime_actor = weights_a * features_a
                     actions_pi = self.actor(replay_data.observations, features=s_prime_actor)
                     group_weights_actor_history.append(group_weights_actor.mean(dim=0).detach().cpu().numpy())
+                elif self.state_selection_pattern == "fixed_feature":
+                    features_a = self.actor.extract_features(replay_data.observations, self.actor.features_extractor)
+                    actions_pi = self.actor(replay_data.observations, features=features_a)
                 else:
                     actions_pi = self.actor(replay_data.observations)
 

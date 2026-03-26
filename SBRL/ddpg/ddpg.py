@@ -8,7 +8,7 @@
 # L_actor=exp[-Q(si,μ(si))]
 # 4、定期进行梯度软更新
 
-from typing import Any, Dict, Optional, Tuple, Type, TypeVar, Union
+from typing import Any, Dict, Optional, Tuple, Type, TypeVar, Union,List
 
 import torch as th
 
@@ -45,6 +45,8 @@ class DDPG(TD3):
         _init_setup_model: bool = True,
         seg_state_dict: Dict[str, int] = None,
         state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             policy=policy,
@@ -74,6 +76,8 @@ class DDPG(TD3):
             _init_setup_model=False,
             seg_state_dict=seg_state_dict,
             state_selection_pattern=state_selection_pattern,
+            feature_weights_actor=feature_weights_actor,
+            feature_weights_critic=feature_weights_critic,
         )
 
         # Use only one critic

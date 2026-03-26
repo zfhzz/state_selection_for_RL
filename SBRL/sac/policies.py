@@ -166,7 +166,9 @@ class SACPolicy(BasePolicy):
         n_critics: int = 2,
         share_features_extractor: bool = False,
         seg_state_dict: Dict[str, int] = None,
-        state_selection_pattern: str = None
+        state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             observation_space,
@@ -178,10 +180,11 @@ class SACPolicy(BasePolicy):
             squash_output=True,
             normalize_images=normalize_images,
         )
-        print("SACPolicy初始化成功")
+
         if net_arch is None:
             net_arch=[256,256]
-
+        self.feature_weights_actor = feature_weights_actor
+        self.feature_weights_critic = feature_weights_critic
         actor_arch,critic_arch=get_actor_critic_arch(net_arch)
         self.seg_state_dict = seg_state_dict
         self.state_selection_pattern = state_selection_pattern
@@ -211,6 +214,7 @@ class SACPolicy(BasePolicy):
                 "share_features_extractor": share_features_extractor,
             }
         )
+        print("SACPolicy初始化成功")
         self.share_features_extractor = share_features_extractor
         if self.state_selection_pattern == "DAFS":
             self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
@@ -312,6 +316,22 @@ class SACPolicy(BasePolicy):
                 weights_a, _ = self.StateSelectionMoudleActor(features)
                 s_prime_actor = weights_a * features
             return self.actor(observation,deterministic=deterministic,features=s_prime_actor)
+        elif self.state_selection_pattern == "fixed_feature":
+            # 静态权重模式：使用预定义的 feature_weights_actor
+            if self.feature_weights_actor is not None:
+                features = self.actor.extract_features(observation, self.actor.features_extractor)
+                # 将 List 转换为 Tensor 并移动到对应设备
+                w_list = th.tensor(self.feature_weights_actor, device=self.device, dtype=th.float32)
+                # 构造全量特征权重向量（处理广播：1个权重对应多个维度）
+                expanded_weights = []
+                # 按照 seg_state_dict 的顺序（字典序）遍历
+                for i, (name, dim) in enumerate(self.seg_state_dict.items()):
+                    # 将该特征的权重重复 dim 次
+                    expanded_weights.append(w_list[i].repeat(dim))
+                # 拼接成与 features 维度一致的向量 [Batch, Features_Dim]
+                final_w = th.cat(expanded_weights).view(1, -1)
+                features = final_w * features
+                return self.actor(observation,deterministic=deterministic,features=features)
         else:
             return self.actor(observation,deterministic)
     '设置训练模式'
@@ -400,7 +420,9 @@ class MultiInputPolicy(SACPolicy):
         n_critics: int = 2,
         share_features_extractor: bool = False,
         seg_state_dict: Dict[str, int] = None,
-        state_selection_pattern: str = None
+        state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             observation_space,
@@ -420,5 +442,7 @@ class MultiInputPolicy(SACPolicy):
             n_critics,
             share_features_extractor,
             seg_state_dict,
-            state_selection_pattern
+            state_selection_pattern,
+            feature_weights_actor,
+            feature_weights_critic,
         )

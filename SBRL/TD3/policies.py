@@ -91,6 +91,8 @@ class TD3Policy(BasePolicy):
         share_features_extractor: bool = False,
         seg_state_dict: Dict[str, int] = None,
         state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             observation_space,
@@ -102,6 +104,8 @@ class TD3Policy(BasePolicy):
             squash_output=True,
             normalize_images=normalize_images,
         )
+
+
         if net_arch is None:
             if features_extractor_class == NatureCNN:
                 net_arch = [256, 256]
@@ -134,9 +138,35 @@ class TD3Policy(BasePolicy):
             self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
             self.StateSelectionMoudleActor = DAFS_AttentionEvaluationModule(seg_state_dict)
 
+        self.feature_weights_actor = feature_weights_actor
+        self.feature_weights_critic = feature_weights_critic
+        # 预计算固定权重 Tensor (用于 fixed_feature 模式)
+
+        if self.state_selection_pattern == "fixed_feature":
+            self._setup_fixed_weights()
+
         self.share_features_extractor = share_features_extractor
 
         self._build(lr_schedule)
+
+    def _setup_fixed_weights(self) -> None:
+        """将 List 形式的权重根据维度信息扩展为全量特征向量"""
+        if self.feature_weights_actor is not None:
+            w_a = th.tensor(self.feature_weights_actor, dtype=th.float32)
+            expanded_a = []
+            for i, (name, dim) in enumerate(self.seg_state_dict.items()):
+                expanded_a.append(w_a[i].repeat(dim))
+            # 注册为 buffer，自动处理设备(GPU/CPU)转换且不计入梯度更新
+            self.register_buffer("actor_fixed_weights", th.cat(expanded_a).view(1, -1))
+
+        if self.feature_weights_critic is not None:
+            w_c = th.tensor(self.feature_weights_critic, dtype=th.float32)
+            expanded_c = []
+            for i, (name, dim) in enumerate(self.seg_state_dict.items()):
+                expanded_c.append(w_c[i].repeat(dim))
+            self.register_buffer("critic_fixed_weights", th.cat(expanded_c).view(1, -1))
+
+
     #构建AC网络+优化器
     def _build(self, lr_schedule: Schedule) -> None:
         self.actor = self.make_actor(features_extractor=None)
@@ -293,6 +323,8 @@ class MultiInputPolicy(TD3Policy):
         share_features_extractor: bool = False,
         seg_state_dict: Dict[str, int] = None,
         state_selection_pattern: str = None,
+        feature_weights_actor: List[float] = None,
+        feature_weights_critic: List[float] = None,
     ):
         super().__init__(
             observation_space,
@@ -309,5 +341,7 @@ class MultiInputPolicy(TD3Policy):
             share_features_extractor,
             seg_state_dict,
             state_selection_pattern,
+            feature_weights_actor,
+            feature_weights_critic
         )
 
