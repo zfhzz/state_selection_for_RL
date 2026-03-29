@@ -93,6 +93,7 @@ class TD3Policy(BasePolicy):
         state_selection_pattern: str = None,
         feature_weights_actor: List[float] = None,
         feature_weights_critic: List[float] = None,
+        state_selection_num: int = None,
     ):
         super().__init__(
             observation_space,
@@ -113,6 +114,9 @@ class TD3Policy(BasePolicy):
                 net_arch = [400, 300]
         self.seg_state_dict = seg_state_dict
         self.state_selection_pattern = state_selection_pattern
+        self.state_selection_num = state_selection_num
+        # print(self.state_selection_num)
+        # assert False
         actor_arch, critic_arch = get_actor_critic_arch(net_arch)
         self.net_arch = net_arch
         self.activation_fn = activation_fn
@@ -325,6 +329,7 @@ class MultiInputPolicy(TD3Policy):
         state_selection_pattern: str = None,
         feature_weights_actor: List[float] = None,
         feature_weights_critic: List[float] = None,
+        state_selection_num: int = None,
     ):
         super().__init__(
             observation_space,
@@ -342,6 +347,7 @@ class MultiInputPolicy(TD3Policy):
             seg_state_dict,
             state_selection_pattern,
             feature_weights_actor,
-            feature_weights_critic
+            feature_weights_critic,
+            state_selection_num,
         )
 

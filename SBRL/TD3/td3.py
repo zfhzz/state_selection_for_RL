@@ -58,6 +58,7 @@ class TD3(OffPolicyAlgorithm):
         state_selection_pattern: str = None,
         feature_weights_actor: List[float] = None,
         feature_weights_critic: List[float] = None,
+        state_selection_num: int = None,
     ):
         super().__init__(
             policy,
@@ -87,6 +88,7 @@ class TD3(OffPolicyAlgorithm):
             state_selection_pattern=state_selection_pattern,
             feature_weights_actor=feature_weights_actor,
             feature_weights_critic=feature_weights_critic,
+            state_selection_num=state_selection_num,
         )
         self.policy_delay = policy_delay
         self.target_noise_clip = target_noise_clip

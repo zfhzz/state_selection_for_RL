@@ -4,6 +4,8 @@ import numpy as np
 import torch as th
 from gymnasium import spaces
 from pyexpat import features
+
+from tensorflow.python.framework.test_ops import sleep_identity_op
 from torch import nn
 
 from SBRL.common.AttentionNet import DAFS_AttentionEvaluationModule
@@ -169,6 +171,7 @@ class SACPolicy(BasePolicy):
         state_selection_pattern: str = None,
         feature_weights_actor: List[float] = None,
         feature_weights_critic: List[float] = None,
+        state_selection_num: int = None,
     ):
         super().__init__(
             observation_space,
@@ -188,6 +191,7 @@ class SACPolicy(BasePolicy):
         actor_arch,critic_arch=get_actor_critic_arch(net_arch)
         self.seg_state_dict = seg_state_dict
         self.state_selection_pattern = state_selection_pattern
+        self.state_selection_num = state_selection_num
         self.net_arch = net_arch
         self.activation_fn = activation_fn
         self.net_args = {
@@ -221,12 +225,21 @@ class SACPolicy(BasePolicy):
         elif self.state_selection_pattern == "DAFS_AC":
             self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
             self.StateSelectionMoudleActor = DAFS_AttentionEvaluationModule(seg_state_dict)
+        elif self.state_selection_pattern == "E2E":
+            num_groups = len(self.seg_state_dict)
+            self.StateSelectionMoudleActor = nn.Parameter(th.ones(num_groups))
+            self.StateSelectionMoudleCritic = nn.Parameter(th.ones(num_groups))
         self._build(lr_schedule)
         print("SACPolicy 初始化成功，优化器绑定完毕。")
 
+    def get_expanded_gamma(self, gamma_group):
+        expanded_weights = []
+        # 按照 seg_state_dict 的定义顺序扩展
+        for i, (name, dim) in enumerate(self.seg_state_dict.items()):
+            expanded_weights.append(gamma_group[i].repeat(dim))
+        return th.cat(expanded_weights).view(1, -1)  # 形状为 [1, Total_Features]
 
     '根据学习率设置critic网络、target_crtic网络和actor网络'
-
     def _build(self, lr_schedule: Schedule) -> None:
         # ==========================================
         # 1. 构建 Actor 及其优化器
@@ -236,8 +249,14 @@ class SACPolicy(BasePolicy):
 
         # 检查是否需要将 DAFS 模块参数加入 Actor 优化器
         if hasattr(self, "StateSelectionMoudleActor"):
-            actor_parameters += list(self.StateSelectionMoudleActor.parameters())
-            print(">>> DAFS Actor 模块已成功加入 Actor 优化器参数列表")
+            if self.state_selection_pattern == "E2E":
+                # 如果是 Parameter 对象，直接放入列表
+                actor_parameters += [self.StateSelectionMoudleActor]
+                print(">>> E2E Actor 参数已加入 Actor 优化器")
+            else:
+                # 如果是神经网络模块，使用 .parameters()
+                actor_parameters += list(self.StateSelectionMoudleActor.parameters())
+                print(">>> DAFS Actor 模块已加入 Actor 优化器")
 
         # 【修复点】：这里必须传入 actor_parameters，而不是 self.actor.parameters()
         self.actor.optimizer = self.optimizer_class(
@@ -260,8 +279,12 @@ class SACPolicy(BasePolicy):
 
         # 检查是否需要将 DAFS 模块参数加入 Critic 优化器
         if hasattr(self, "StateSelectionMoudleCritic"):
-            critic_parameters += list(self.StateSelectionMoudleCritic.parameters())
-            print(">>> DAFS Critic 模块已成功加入 Critic 优化器参数列表")
+            if self.state_selection_pattern == "E2E":
+                critic_parameters += [self.StateSelectionMoudleCritic]
+                print(">>> E2E Critic 参数已加入 Critic 优化器")
+            else:
+                critic_parameters += list(self.StateSelectionMoudleCritic.parameters())
+                print(">>> DAFS Critic 模块已加入 Critic 优化器")
 
         self.critic.optimizer = self.optimizer_class(
             critic_parameters,
@@ -348,7 +371,11 @@ class SACPolicy(BasePolicy):
         # 1. 获取原始特征
         features = self.get_observation_feature(observation)
         # 2. 通过注意力模块计算权重
-        final_feature_weights_critic, group_weights_critic = self.StateSelectionMoudleCritic(features)
+        if self.state_selection_pattern == "E2E":
+            group_weights_critic = self.StateSelectionMoudleCritic
+            final_feature_weights_critic = self.get_expanded_gamma(group_weights_critic)
+        else:
+            final_feature_weights_critic, group_weights_critic = self.StateSelectionMoudleCritic(features)
         # 3. 得到“虚拟世界”状态 s_prime
         s_prime = final_feature_weights_critic * features
         # 4. Critic 在虚拟世界中评估动作
@@ -423,6 +450,7 @@ class MultiInputPolicy(SACPolicy):
         state_selection_pattern: str = None,
         feature_weights_actor: List[float] = None,
         feature_weights_critic: List[float] = None,
+        state_selection_num: int = None
     ):
         super().__init__(
             observation_space,
@@ -445,4 +473,5 @@ class MultiInputPolicy(SACPolicy):
             state_selection_pattern,
             feature_weights_actor,
             feature_weights_critic,
+            state_selection_num,
         )

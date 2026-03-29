@@ -47,6 +47,7 @@ class DDPG(TD3):
         state_selection_pattern: str = None,
         feature_weights_actor: List[float] = None,
         feature_weights_critic: List[float] = None,
+        state_selection_num: int = None
     ):
         super().__init__(
             policy=policy,
@@ -78,6 +79,7 @@ class DDPG(TD3):
             state_selection_pattern=state_selection_pattern,
             feature_weights_actor=feature_weights_actor,
             feature_weights_critic=feature_weights_critic,
+            state_selection_num=state_selection_num,
         )
 
         # Use only one critic
