@@ -141,17 +141,28 @@ class TD3Policy(BasePolicy):
         elif self.state_selection_pattern == "DAFS_AC":
             self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
             self.StateSelectionMoudleActor = DAFS_AttentionEvaluationModule(seg_state_dict)
-
+        elif self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
+            num_groups = len(self.seg_state_dict)
+            self.StateSelectionMoudleActor = nn.Parameter(th.ones(num_groups))
+            self.StateSelectionMoudleCritic = nn.Parameter(th.ones(num_groups))
+            # print(self.StateSelectionMoudleActor)
+            # print(self.StateSelectionMoudleCritic)
         self.feature_weights_actor = feature_weights_actor
         self.feature_weights_critic = feature_weights_critic
         # 预计算固定权重 Tensor (用于 fixed_feature 模式)
 
-        if self.state_selection_pattern == "fixed_feature":
-            self._setup_fixed_weights()
+        self._setup_fixed_weights()
 
         self.share_features_extractor = share_features_extractor
 
         self._build(lr_schedule)
+
+    def get_expanded_gamma(self, gamma_group):
+        expanded_weights = []
+        # 按照 seg_state_dict 的定义顺序扩展
+        for i, (name, dim) in enumerate(self.seg_state_dict.items()):
+            expanded_weights.append(gamma_group[i].repeat(dim))
+        return th.cat(expanded_weights).view(1, -1)  # 形状为 [1, Total_Features]
 
     def _setup_fixed_weights(self) -> None:
         """将 List 形式的权重根据维度信息扩展为全量特征向量"""
@@ -180,8 +191,15 @@ class TD3Policy(BasePolicy):
 
         actor_parameters = list(self.actor.parameters())
         if hasattr(self, "StateSelectionMoudleActor"):
-            actor_parameters += list(self.StateSelectionMoudleActor.parameters())
-            print(">>> TD3: DAFS Actor 模块已成功加入 Actor 优化器参数列表")
+            if hasattr(self, "StateSelectionMoudleActor"):
+                if self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
+                    # 如果是 Parameter 对象，直接放入列表
+                    actor_parameters += [self.StateSelectionMoudleActor]
+                    print(">>> E2E Actor 参数已加入 Actor 优化器")
+                else:
+                    # 如果是神经网络模块，使用 .parameters()
+                    actor_parameters += list(self.StateSelectionMoudleActor.parameters())
+                    print(">>> DAFS Actor 模块已加入 Actor 优化器")
 
         self.actor.optimizer = self.optimizer_class(
             actor_parameters,
@@ -203,8 +221,12 @@ class TD3Policy(BasePolicy):
             critic_parameters = list(self.critic.parameters())
 
         if hasattr(self, "StateSelectionMoudleCritic"):
-            critic_parameters += list(self.StateSelectionMoudleCritic.parameters())
-            print(">>> TD3: DAFS Critic 模块已成功加入 Critic 优化器参数列表")
+            if self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
+                critic_parameters += [self.StateSelectionMoudleCritic]
+                print(">>> E2E Critic 参数已加入 Critic 优化器")
+            else:
+                critic_parameters += list(self.StateSelectionMoudleCritic.parameters())
+                print(">>> DAFS Critic 模块已加入 Critic 优化器")
 
         self.critic_target.load_state_dict(self.critic.state_dict())
 
@@ -269,7 +291,11 @@ class TD3Policy(BasePolicy):
         # 1. 获取原始特征
         features = self.get_observation_feature(observation)
         # 2. 通过注意力模块计算权重
-        final_feature_weights_critic, group_weights_critic = self.StateSelectionMoudleCritic(features)
+        if self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
+            group_weights_critic = self.StateSelectionMoudleCritic
+            final_feature_weights_critic = self.get_expanded_gamma(group_weights_critic)
+        else:
+            final_feature_weights_critic, group_weights_critic = self.StateSelectionMoudleCritic(features)
         # 3. 得到“虚拟世界”状态 s_prime
         s_prime = final_feature_weights_critic * features
         # 4. Critic 在虚拟世界中评估动作

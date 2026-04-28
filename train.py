@@ -20,7 +20,7 @@ parser.add_argument("--total_timesteps",type=int,default=1e6,help="总的训练�
 parser.add_argument("--no_render",action="store_false",help="是否采用无渲染模式")
 parser.add_argument("--fps", type=int, default=15, help="环境帧数")
 parser.add_argument("--num_checkpoints", type=int, default=10, help="检查点频率")
-parser.add_argument("--config",type=str,default="3",help="采用的算法config")
+parser.add_argument("--config",type=str,default="2",help="采用的算法config")
 parser.add_argument("--reload_model", type=str, default="", help="Path to a model to reload")
 
 args = vars(parser.parse_args())
@@ -72,8 +72,8 @@ invalid_range=[-1,1] #无关变量的范围,只有两个维度 如[-1,1]
 "DAFS_AC:将修改过后的s'输入到critic当中，生成新的a',利用Q(s',a')取拟合targetQ"
 "fixed_feature"
 "E2E"
-"E2E-FS"
-state_selection_pattern="E2E"
+"E2E_AC"
+state_selection_pattern="E2E_AC"
 state_selection_num = 9
 extend_dim=1 #启动维度扩展，主要扩展一维向量
 use_normalization=False #是否启动向量标准化
@@ -144,6 +144,8 @@ model_name += "_config"+args["config"]
 '2采用了DAFS算法做状态选择'
 if state_selection_pattern!="":
     model_name+="_"+state_selection_pattern
+    if state_selection_pattern == "E2E" or state_selection_pattern == "E2E_AC":
+        model_name+=f"_{state_selection_num}"
 '3无关变量的维度'
 if len(invalid_variable) > 0:
     model_name+="_("

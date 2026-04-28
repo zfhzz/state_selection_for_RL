@@ -225,7 +225,7 @@ class SACPolicy(BasePolicy):
         elif self.state_selection_pattern == "DAFS_AC":
             self.StateSelectionMoudleCritic = DAFS_AttentionEvaluationModule(seg_state_dict)
             self.StateSelectionMoudleActor = DAFS_AttentionEvaluationModule(seg_state_dict)
-        elif self.state_selection_pattern == "E2E":
+        elif self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
             num_groups = len(self.seg_state_dict)
             self.StateSelectionMoudleActor = nn.Parameter(th.ones(num_groups))
             self.StateSelectionMoudleCritic = nn.Parameter(th.ones(num_groups))
@@ -249,7 +249,7 @@ class SACPolicy(BasePolicy):
 
         # 检查是否需要将 DAFS 模块参数加入 Actor 优化器
         if hasattr(self, "StateSelectionMoudleActor"):
-            if self.state_selection_pattern == "E2E":
+            if self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
                 # 如果是 Parameter 对象，直接放入列表
                 actor_parameters += [self.StateSelectionMoudleActor]
                 print(">>> E2E Actor 参数已加入 Actor 优化器")
@@ -279,7 +279,7 @@ class SACPolicy(BasePolicy):
 
         # 检查是否需要将 DAFS 模块参数加入 Critic 优化器
         if hasattr(self, "StateSelectionMoudleCritic"):
-            if self.state_selection_pattern == "E2E":
+            if self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
                 critic_parameters += [self.StateSelectionMoudleCritic]
                 print(">>> E2E Critic 参数已加入 Critic 优化器")
             else:
@@ -339,6 +339,12 @@ class SACPolicy(BasePolicy):
                 weights_a, _ = self.StateSelectionMoudleActor(features)
                 s_prime_actor = weights_a * features
             return self.actor(observation,deterministic=deterministic,features=s_prime_actor)
+        elif self.state_selection_pattern == "E2E_AC":
+            features = self.actor.extract_features(observation, self.actor.features_extractor)
+            with th.no_grad():
+                weights_a = self.get_expanded_gamma(self.StateSelectionMoudleActor)
+                s_prime_actor = weights_a * features
+            return self.actor(observation, deterministic=deterministic, features=s_prime_actor)
         elif self.state_selection_pattern == "fixed_feature":
             # 静态权重模式：使用预定义的 feature_weights_actor
             if self.feature_weights_actor is not None:
@@ -371,7 +377,7 @@ class SACPolicy(BasePolicy):
         # 1. 获取原始特征
         features = self.get_observation_feature(observation)
         # 2. 通过注意力模块计算权重
-        if self.state_selection_pattern == "E2E":
+        if self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
             group_weights_critic = self.StateSelectionMoudleCritic
             final_feature_weights_critic = self.get_expanded_gamma(group_weights_critic)
         else:

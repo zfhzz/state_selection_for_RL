@@ -130,10 +130,14 @@ class TD3(OffPolicyAlgorithm):
                 fixed_w_actor = self.policy.actor_fixed_weights
             if hasattr(self.policy, "critic_fixed_weights"):
                 fixed_w_critic = self.policy.critic_fixed_weights
-        # print(fixed_w_actor)
-        # print(fixed_w_critic)
-        # assert False
-        print(f"参数更新的步数为:{gradient_steps}")
+
+
+        alpha = 0.0
+        if self.state_selection_pattern == "E2E":
+            T_total = 100000  # 对应论文中的 T
+            warmup = 100000
+            alpha = min(0.99, max(0.0, (self._n_updates - warmup) / T_total))
+
         for _ in range(gradient_steps):
             self._n_updates += 1
             replay_data = self.replay_buffer.sample(batch_size, env=self._vec_normalize_env)
@@ -146,6 +150,11 @@ class TD3(OffPolicyAlgorithm):
                 if self.state_selection_pattern == "DAFS_AC":
                     next_features_a = self.actor_target.extract_features(replay_data.next_observations, self.actor_target.features_extractor)
                     next_weights_a, _ = self.policy.StateSelectionMoudleActor(next_features_a)
+                    next_s_prime_actor = next_weights_a * next_features_a
+                    next_actions = self.actor_target(replay_data.next_observations, features=next_s_prime_actor)
+                elif self.state_selection_pattern == "E2E_AC":
+                    next_features_a = self.actor.extract_features(replay_data.next_observations,self.actor.features_extractor)
+                    next_weights_a = self.policy.get_expanded_gamma(self.policy.StateSelectionMoudleActor)
                     next_s_prime_actor = next_weights_a * next_features_a
                     next_actions = self.actor_target(replay_data.next_observations, features=next_s_prime_actor)
                 elif self.state_selection_pattern == "fixed_feature":
@@ -170,6 +179,13 @@ class TD3(OffPolicyAlgorithm):
                 elif self.state_selection_pattern == "fixed_feature":
                     next_features_c = self.critic_target.extract_features(replay_data.next_observations,self.critic_target.features_extractor)
                     next_q_values = th.cat(self.critic_target.get_q_values(fixed_w_critic * next_features_c, next_actions), dim=1)
+                elif self.state_selection_pattern == "E2E" or self.state_selection_pattern == "E2E_AC":
+                    next_features_c = self.critic_target.extract_features(replay_data.next_observations,
+                                                                          self.critic_target.features_extractor)
+                    next_weights_c = self.policy.get_expanded_gamma(self.policy.StateSelectionMoudleCritic)
+                    next_s_prime_critic = next_weights_c * next_features_c
+                    # 直接调用 get_q_values 避开二次提取
+                    next_q_values = th.cat(self.critic_target.get_q_values(next_s_prime_critic, next_actions), dim=1)
                 else:
                     next_q_values = th.cat(self.critic_target(replay_data.next_observations, next_actions), dim=1)
 
@@ -187,6 +203,15 @@ class TD3(OffPolicyAlgorithm):
                     replay_data.observations, replay_data.actions
                 )
                 group_weights_critic_history.append(group_weights_critic.mean(dim=0).detach().cpu().numpy())
+            elif self.state_selection_pattern in ["E2E", "E2E_AC"]:
+                current_q_values, _, group_weights_critic, s_prime_critic = self.policy.critic_with_state_selection(
+                    replay_data.observations, replay_data.actions
+                )
+                group_weights_critic_history.append(group_weights_critic.detach().cpu().numpy())
+                "E2E当中的正则化损失"
+                l1_2_loss = th.sum(group_weights_critic) - th.sum(group_weights_critic ** 2)
+                l_m_loss = th.abs(self.state_selection_num - th.sum(group_weights_critic))
+                reg_loss_critic = l1_2_loss + l_m_loss
             elif self.state_selection_pattern == "fixed_feature":
                 features_c = self.critic.extract_features(replay_data.next_observations, self.critic.features_extractor)
                 s_prime_fixed = fixed_w_critic * features_c
@@ -196,11 +221,21 @@ class TD3(OffPolicyAlgorithm):
                 current_q_values = self.critic(replay_data.observations, replay_data.actions)
 
             critic_loss = sum(F.mse_loss(current_q, target_q_values) for current_q in current_q_values)
-            assert isinstance(critic_loss, th.Tensor)
-            critic_losses.append(critic_loss.item())
-
-            critic_loss.backward()
+            if self.state_selection_pattern in ["E2E","E2E_AC"]:
+                total_critic_loss = (1-alpha) * critic_loss +  alpha * reg_loss_critic
+            else:
+                total_critic_loss = critic_loss
+            total_critic_loss.backward()
+            if self.state_selection_pattern in ["E2E","E2E_AC"]:
+                with th.no_grad():
+                    # 乘以 sign 函数锁定更新方向，权重一旦归零则难以反弹
+                    self.policy.StateSelectionMoudleCritic.grad.mul_(
+                        th.sign(self.policy.StateSelectionMoudleCritic + 1e-6))
             self.critic.optimizer.step()
+            if self.state_selection_pattern in ["E2E","E2E_AC"]:
+                with th.no_grad():
+                    self.policy.StateSelectionMoudleCritic.clamp_(0, 1)
+            critic_losses.append(critic_loss.item())
 
             # ==========================================
             # C. 更新 Actor & Actor 的 DAFS 模块 (延迟更新)
@@ -215,6 +250,17 @@ class TD3(OffPolicyAlgorithm):
                     s_prime_actor = weights_a * features_a
                     actions_pi = self.actor(replay_data.observations, features=s_prime_actor)
                     group_weights_actor_history.append(group_weights_actor.mean(dim=0).detach().cpu().numpy())
+                elif self.state_selection_pattern == "E2E_AC":
+                    features_a = self.actor.extract_features(replay_data.observations, self.actor.features_extractor)
+                    group_weights_actor = self.policy.StateSelectionMoudleActor
+                    weights_a = self.policy.get_expanded_gamma(group_weights_actor)
+                    s_prime_actor = weights_a * features_a
+                    actions_pi = self.actor(replay_data.observations, features=s_prime_actor)
+                    group_weights_actor_history.append(group_weights_actor.detach().cpu().numpy())
+                    # 【新增】：计算 Actor E2E 的正则化损失
+                    l1_2_loss_actor = th.sum(group_weights_actor) - th.sum(group_weights_actor ** 2)
+                    l_m_loss_actor = th.abs(self.state_selection_num - th.sum(group_weights_actor))
+                    reg_loss_actor = l1_2_loss_actor + l_m_loss_actor
                 elif self.state_selection_pattern == "fixed_feature":
                     features_a = self.actor.extract_features(replay_data.observations, self.actor.features_extractor)
                     actions_pi = self.actor(replay_data.observations, features=features_a)
@@ -231,11 +277,26 @@ class TD3(OffPolicyAlgorithm):
 
                 # 3. TD3 的 Actor 损失是最大化 Q 值，即最小化 -Q
                 actor_loss = -q1_pi.mean()
+                if self.state_selection_pattern == "E2E_AC":
+                    # 将原始 loss 与正则化 loss 按 alpha 进行混合
+                    total_actor_loss = (1 - alpha) * actor_loss + alpha * reg_loss_actor
+                else:
+                    total_actor_loss = actor_loss
                 actor_losses.append(actor_loss.item())
-
-                actor_loss.backward()
+                total_actor_loss.backward()
+                if self.state_selection_pattern == "E2E_AC":
+                    with th.no_grad():
+                        # 确保有梯度产生后再进行 mul_ 操作
+                        if self.policy.StateSelectionMoudleActor.grad is not None:
+                            self.policy.StateSelectionMoudleActor.grad.mul_(
+                                th.sign(self.policy.StateSelectionMoudleActor + 1e-6)
+                            )
                 self.actor.optimizer.step()
-
+                # 【新增】：E2E_AC 专属的权重截断，保证特征权重始终在 [0, 1] 范围内
+                if self.state_selection_pattern == "E2E_AC":
+                    with th.no_grad():
+                        self.policy.StateSelectionMoudleActor.clamp_(0, 1)
+                actor_losses.append(actor_loss.item())
                 # Target 网络同步更新
                 polyak_update(self.critic.parameters(), self.critic_target.parameters(), self.tau)
                 polyak_update(self.actor.parameters(), self.actor_target.parameters(), self.tau)
